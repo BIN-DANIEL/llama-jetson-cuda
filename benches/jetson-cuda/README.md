@@ -1,10 +1,8 @@
 # Jetson CUDA benchmarks
 
-The comparison uses upstream llama.cpp at `7d7f0287530bc8981690f361d8c1627dbae1c99a` as the reference. The historical baseline kept the existing RMSNorm + Mul fusion enabled. Results are from Jetson Orin Nano Super. The commands below build and compare the clean reference and the patched source.
+I ran these on a Jetson Orin Nano Super. The baseline uses llama.cpp's existing RMSNorm + Mul fusion.
 
 ## Build
-
-From this repository, with a CUDA toolkit supporting compute capability 8.7:
 
 ```sh
 project="$PWD"
@@ -21,13 +19,9 @@ done
 
 ## Correctness and kernel timing
 
-Run the upstream RoPE correctness checks against the optimized build:
-
 ```sh
 ./llama-optimized/build/bin/test-backend-ops test -b CUDA0 -o ROPE
 ```
-
-Build and run the residual correctness test with each backend. It checks residual sums, normalized results and the output of another residual consumer.
 
 ```sh
 repo="$PWD"
@@ -69,4 +63,4 @@ python3 benches/jetson-cuda/ttft.py llama-baseline/build/bin llama-optimized/bui
   /path/to/model.gguf /path/to/mmproj.gguf /tmp/jetson-ttft
 ```
 
-The harness alternates builds in ABBA order and generates the 768 x 768 test image. It disables prompt caching and measures the first streamed token after warming up the loaded model. [Results](results.json) and [raw TTFT samples](ttft-samples.jsonl) are from the original run, which held the server binary fixed and swapped the CUDA library. The reproducible runner accepts two complete builds.
+This runs A/B/B/A with a generated 768 x 768 image and prompt caching off. For the saved numbers, I used the same server binary and swapped the CUDA library.
