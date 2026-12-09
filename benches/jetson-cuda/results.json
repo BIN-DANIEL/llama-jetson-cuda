@@ -1,0 +1,186 @@
+{
+  "hardware": "Jetson Orin Nano Super",
+  "base_commit": "7d7f0287530bc8981690f361d8c1627dbae1c99a",
+  "fusion_graph": [
+    {
+      "baseline": {
+        "median_us": 5.44,
+        "mean_us": 5.429216,
+        "n": 1000
+      },
+      "fused": {
+        "median_us": 4.928,
+        "mean_us": 4.94272,
+        "n": 1000
+      },
+      "rows": 1,
+      "cols": 2560,
+      "order": "forward",
+      "latency_reduction_pct": 9.411764705882364
+    },
+    {
+      "baseline": {
+        "median_us": 102.304,
+        "mean_us": 102.340704,
+        "n": 1000
+      },
+      "fused": {
+        "median_us": 75.328,
+        "mean_us": 75.375552,
+        "n": 1000
+      },
+      "rows": 128,
+      "cols": 2560,
+      "order": "forward",
+      "latency_reduction_pct": 26.368470441038472
+    },
+    {
+      "baseline": {
+        "median_us": 467.552,
+        "mean_us": 467.703264,
+        "n": 1000
+      },
+      "fused": {
+        "median_us": 340.528,
+        "mean_us": 340.686752,
+        "n": 1000
+      },
+      "rows": 512,
+      "cols": 2560,
+      "order": "forward",
+      "latency_reduction_pct": 27.16788720826774
+    },
+    {
+      "baseline": {
+        "median_us": 5.44,
+        "mean_us": 5.463808,
+        "n": 1000
+      },
+      "fused": {
+        "median_us": 4.928,
+        "mean_us": 4.9489279999999995,
+        "n": 1000
+      },
+      "rows": 1,
+      "cols": 2560,
+      "order": "reverse_",
+      "latency_reduction_pct": 9.411764705882364
+    },
+    {
+      "baseline": {
+        "median_us": 97.44,
+        "mean_us": 97.444896,
+        "n": 1000
+      },
+      "fused": {
+        "median_us": 90.464,
+        "mean_us": 90.492288,
+        "n": 1000
+      },
+      "rows": 128,
+      "cols": 2560,
+      "order": "reverse_",
+      "latency_reduction_pct": 7.159277504105088
+    },
+    {
+      "baseline": {
+        "median_us": 470.624,
+        "mean_us": 470.715584,
+        "n": 1000
+      },
+      "fused": {
+        "median_us": 341.6,
+        "mean_us": 342.184928,
+        "n": 1000
+      },
+      "rows": 512,
+      "cols": 2560,
+      "order": "reverse_",
+      "latency_reduction_pct": 27.415516420752017
+    }
+  ],
+  "rope_prefill_f32": [
+    {
+      "case": "MRoPE [128,12,512,1] n_dims=128",
+      "baseline_us_runs": [
+        189.66,
+        169.1,
+        169.5
+      ],
+      "optimized_us_runs": [
+        98.2,
+        94.9,
+        97.76
+      ],
+      "latency_reduction_pct": 42.3244837758112
+    },
+    {
+      "case": "IMRoPE [128,12,512,1] n_dims=128",
+      "baseline_us_runs": [
+        180.43,
+        180.27,
+        179.94
+      ],
+      "optimized_us_runs": [
+        93.83,
+        93.94,
+        95.0
+      ],
+      "latency_reduction_pct": 47.88927719531814
+    },
+    {
+      "case": "IMRoPE [256,16,512,1] n_dims=64",
+      "baseline_us_runs": [
+        250.13,
+        250.0,
+        249.58
+      ],
+      "optimized_us_runs": [
+        203.98,
+        203.72,
+        204.04
+      ],
+      "latency_reduction_pct": 18.408
+    }
+  ],
+  "combined_ttft": {
+    "text": {
+      "baseline": {
+        "n": 16,
+        "median_ms": 1528.0369135,
+        "min_ms": 1526.701913,
+        "max_ms": 1539.24015,
+        "prompt_median_ms": 1524.6145000000001
+      },
+      "delta_percent": -2.0267245330523265,
+      "prompt_n": 1024,
+      "first_tokens_match": true,
+      "optimized": {
+        "n": 16,
+        "median_ms": 1497.0678145,
+        "min_ms": 1495.781005,
+        "max_ms": 1503.518109,
+        "prompt_median_ms": 1493.5955
+      }
+    },
+    "image": {
+      "baseline": {
+        "n": 16,
+        "median_ms": 1707.3408165,
+        "min_ms": 1700.845959,
+        "max_ms": 1720.656974,
+        "prompt_median_ms": 1682.7535
+      },
+      "delta_percent": -1.1383880600853824,
+      "prompt_n": 593,
+      "first_tokens_match": true,
+      "optimized": {
+        "n": 16,
+        "median_ms": 1687.9046524999999,
+        "min_ms": 1684.198446,
+        "max_ms": 1702.197961,
+        "prompt_median_ms": 1665.923
+      }
+    }
+  }
+}

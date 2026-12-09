@@ -1,0 +1,183 @@
+diff --git a/ggml/src/ggml-cuda/rope.cu b/ggml/src/ggml-cuda/rope.cu
+index 2604d014f854fc3c8ebafc036cf9b022e7020074..6843a2e6aa2736b573a268709dceb4da0f802d07 100644
+--- a/ggml/src/ggml-cuda/rope.cu
++++ b/ggml/src/ggml-cuda/rope.cu
+@@ -196,7 +196,49 @@ static __global__ void rope_neox(const T *            x,
+     dst[idst + n_offs/2 + n_dims / 2] = ggml_cuda_cast<D>(x0 * sin_theta + x1 * cos_theta);
+ }
+ 
+-template <bool forward, bool has_ff, typename T, typename D>
++static constexpr int ROPE_MULTI_LUT_PAIRS = 32;
++static constexpr int ROPE_MULTI_LUT_HEADS = 4;
++
++template <bool forward, bool has_ff>
++static __device__ __forceinline__ float2 rope_multi_rotation(
++        const int iw, const int i2, const int ne02, const int32_t * pos, const float * freq_factors,
++        const mrope_sections sections, const bool is_imrope, const float theta_scale,
++        const float freq_scale, const float ext_factor, const float attn_factor, const rope_corr_dims corr_dims) {
++    const int sect_dims = sections.v[0] + sections.v[1] + sections.v[2] + sections.v[3];
++    const int sec_w = sections.v[1] + sections.v[0];
++    const int sector = (iw / 2) % sect_dims;
++
++    float theta_base = 0.0;
++    if (is_imrope) {
++        if (sector % 3 == 1 && sector < 3 * sections.v[1]) {         // h
++            theta_base = pos[i2 + ne02 * 1] * powf(theta_scale, iw / 2.0f);
++        } else if (sector % 3 == 2 && sector < 3 * sections.v[2]) {  // w
++            theta_base = pos[i2 + ne02 * 2] * powf(theta_scale, iw / 2.0f);
++        } else if (sector % 3 == 0 && sector < 3 * sections.v[0]) {  // t
++            theta_base = pos[i2] * powf(theta_scale, iw / 2.0f);
++        } else {
++            theta_base = pos[i2 + ne02 * 3] * powf(theta_scale, iw / 2.0f);
++        }
++    } else {
++        if (sector < sections.v[0]) {
++            theta_base = pos[i2] * powf(theta_scale, iw / 2.0f);
++        } else if (sector >= sections.v[0] && sector < sec_w) {
++            theta_base = pos[i2 + ne02 * 1] * powf(theta_scale, iw / 2.0f);
++        } else if (sector >= sec_w && sector < sec_w + sections.v[2]) {
++            theta_base = pos[i2 + ne02 * 2] * powf(theta_scale, iw / 2.0f);
++        } else if (sector >= sec_w + sections.v[2]) {
++            theta_base = pos[i2 + ne02 * 3] * powf(theta_scale, iw / 2.0f);
++        }
++    }
++
++    const float freq_factor = has_ff ? freq_factors[iw/2] : 1.0f;
++
++    float2 rotation;
++    rope_yarn<forward>(theta_base/freq_factor, freq_scale, corr_dims, iw, ext_factor, attn_factor, rotation.x, rotation.y);
++    return rotation;
++}
++
++template <bool forward, bool has_ff, typename T, typename D, bool use_lut = false>
+ static __global__ void rope_multi(const T *            x,
+                                   D *                  dst,
+                                   const int            ne00,
+@@ -224,11 +266,12 @@ static __global__ void rope_multi(const T *            x,
+                                   const bool           inplace) {
+     const int i0 = 2 * (blockDim.y * blockIdx.y + threadIdx.y);
+ 
+-    if (i0 >= ne00) {
++    if (!use_lut && i0 >= ne00) {
+         return;
+     }
+ 
+-    const int row_dst = blockDim.x*blockIdx.x + threadIdx.x;
++    const int row_dst = use_lut ? ROPE_MULTI_LUT_HEADS * blockIdx.x + threadIdx.z :
++                                  blockDim.x * blockIdx.x + threadIdx.x;
+ 
+     const uint32_t i3 = row_dst / (ne01 * ne02);
+     const uint32_t i2 = (row_dst - i3 * ne01 * ne02) / ne01;
+@@ -239,6 +282,25 @@ static __global__ void rope_multi(const T *            x,
+ 
+     ggml_cuda_pdl_sync();
+ 
++    const int iw = i0 - n_offs;
++    const bool rotated = i0 < ne00 && iw >= 0 && iw < n_dims;
++    float2 rotation;
++    if constexpr (use_lut) {
++        __shared__ float2 table[ROPE_MULTI_LUT_PAIRS];
++        // The first head computes the block's coefficients.
++        if (threadIdx.z == 0 && rotated) {
++            table[threadIdx.y] = rope_multi_rotation<forward, has_ff>(
++                iw, i2, ne02, pos, freq_factors, sections, is_imrope, theta_scale, freq_scale, ext_factor, attn_factor, corr_dims);
++        }
++        __syncthreads();
++        if (i0 >= ne00) {
++            return;
++        }
++        if (rotated) {
++            rotation = table[threadIdx.y];
++        }
++    }
++
+     // Fusion optimization: ROPE + VIEW + SET_ROWS.
+     // The rope output is viewed as a 1D tensor and offset based on a row index in row_indices.
+     if (set_rows_stride != 0) {
+@@ -246,7 +308,7 @@ static __global__ void rope_multi(const T *            x,
+         idst += row_indices[i2] * set_rows_stride;
+     }
+ 
+-    if (i0 < n_offs || i0 >= n_offs + n_dims) {
++    if (!rotated) {
+         if (inplace) {
+             return;
+         }
+@@ -256,48 +318,17 @@ static __global__ void rope_multi(const T *            x,
+         return;
+     }
+ 
+-    const int iw = i0 - n_offs; // relative idx
+-
+-    const int sect_dims = sections.v[0] + sections.v[1] + sections.v[2] + sections.v[3];
+-    const int sec_w = sections.v[1] + sections.v[0];
+-    const int sector = (iw / 2) % sect_dims;
+-
+-    float theta_base = 0.0;
+-    if (is_imrope) {
+-        if (sector % 3 == 1 && sector < 3 * sections.v[1]) {         // h
+-            theta_base = pos[i2 + ne02 * 1] * powf(theta_scale, iw / 2.0f);
+-        } else if (sector % 3 == 2 && sector < 3 * sections.v[2]) {  // w
+-            theta_base = pos[i2 + ne02 * 2] * powf(theta_scale, iw / 2.0f);
+-        } else if (sector % 3 == 0 && sector < 3 * sections.v[0]) {  // t
+-            theta_base = pos[i2] * powf(theta_scale, iw / 2.0f);
+-        } else {
+-            theta_base = pos[i2 + ne02 * 3] * powf(theta_scale, iw / 2.0f);
+-        }
+-    } else {
+-        if (sector < sections.v[0]) {
+-            theta_base = pos[i2] * powf(theta_scale, iw / 2.0f);
+-        } else if (sector >= sections.v[0] && sector < sec_w) {
+-            theta_base = pos[i2 + ne02 * 1] * powf(theta_scale, iw / 2.0f);
+-        } else if (sector >= sec_w && sector < sec_w + sections.v[2]) {
+-            theta_base = pos[i2 + ne02 * 2] * powf(theta_scale, iw / 2.0f);
+-        } else if (sector >= sec_w + sections.v[2]) {
+-            theta_base = pos[i2 + ne02 * 3] * powf(theta_scale, iw / 2.0f);
+-        }
++    if constexpr (!use_lut) {
++        rotation = rope_multi_rotation<forward, has_ff>(
++            iw, i2, ne02, pos, freq_factors, sections, is_imrope, theta_scale, freq_scale, ext_factor, attn_factor, corr_dims);
+     }
+ 
+-    const float freq_factor = has_ff ? freq_factors[iw/2] : 1.0f;
+-
+-    float cos_theta;
+-    float sin_theta;
+-
+-    rope_yarn<forward>(theta_base/freq_factor, freq_scale, corr_dims, iw, ext_factor, attn_factor, cos_theta, sin_theta);
+-
+     // idst/ix point at channel i0/2; the first channel of the rotated pair is n_offs + iw/2 = i0/2 + n_offs/2
+     const float x0 = x[ix + n_offs/2 + 0];
+     const float x1 = x[ix + n_offs/2 + n_dims/2];
+ 
+-    dst[idst + n_offs/2 + 0]        = ggml_cuda_cast<D>(x0*cos_theta - x1*sin_theta);
+-    dst[idst + n_offs/2 + n_dims/2] = ggml_cuda_cast<D>(x0*sin_theta + x1*cos_theta);
++    dst[idst + n_offs/2 + 0]        = ggml_cuda_cast<D>(x0*rotation.x - x1*rotation.y);
++    dst[idst + n_offs/2 + n_dims/2] = ggml_cuda_cast<D>(x0*rotation.y + x1*rotation.x);
+ }
+ 
+ template <bool forward, bool has_ff, typename T>
+@@ -488,6 +519,23 @@ static void rope_multi_cuda(const T *            x,
+ 
+     const float theta_scale = powf(freq_base, -2.0f / n_dims);
+ 
++    if (forward && ne02 >= 16 && ne01 % ROPE_MULTI_LUT_HEADS == 0) {
++        const dim3 lut_block(1, ROPE_MULTI_LUT_PAIRS, ROPE_MULTI_LUT_HEADS);
++        const int pair_tiles = (ne00 + 2 * ROPE_MULTI_LUT_PAIRS - 1) / (2 * ROPE_MULTI_LUT_PAIRS);
++        const dim3 lut_grid(nr / ROPE_MULTI_LUT_HEADS, pair_tiles, 1);
++        const auto lut_params = ggml_cuda_kernel_launch_params(lut_grid, lut_block, 0, stream);
++        if (freq_factors == nullptr) {
++            ggml_cuda_kernel_launch(rope_multi<forward, false, T, D, true>, lut_params,
++                x, dst, ne00, ne01, ne02, s01, s02, s03, s1, s2, s3, n_dims, n_offs, pos, freq_scale, ext_factor,
++                attn_factor, corr_dims, theta_scale, freq_factors, sections, is_imrope, row_indices, set_rows_stride, inplace);
++        } else {
++            ggml_cuda_kernel_launch(rope_multi<forward, true, T, D, true>, lut_params,
++                x, dst, ne00, ne01, ne02, s01, s02, s03, s1, s2, s3, n_dims, n_offs, pos, freq_scale, ext_factor,
++                attn_factor, corr_dims, theta_scale, freq_factors, sections, is_imrope, row_indices, set_rows_stride, inplace);
++        }
++        return;
++    }
++
+     if (freq_factors == nullptr) {
+         const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, stream);
+         ggml_cuda_kernel_launch(rope_multi<forward, false, T, D>, launch_params,
